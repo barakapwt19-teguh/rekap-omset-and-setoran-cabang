@@ -1,6 +1,6 @@
 import os
 import json
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import Optional
 import gspread
 from google.oauth2.service_account import Credentials
@@ -787,7 +787,6 @@ async def get_dashboard(bulan: int, tahun: int):
         rincian_estimasi_tanggal = []
 
         if len(rows_fee) >= 3:
-            # Auto-deteksi indeks kolom ESTIMASI & SETOR PUSAT dari baris header (baris 1-2) tiap blok cabang
             dynamic_fee_map = {cab: dict(m) for cab, m in FEE_OMSET_MAP.items()}
             header_rows = rows_fee[:2]
             for cab, m in dynamic_fee_map.items():
@@ -805,10 +804,10 @@ async def get_dashboard(bulan: int, tahun: int):
                     elif "SETOR" in h_text and "PUSAT" in h_text:
                         m["setor_pusat"] = c_idx
 
+            # Kumpulkan seluruh baris tanggal untuk pemetaan H+4 otomatis (lintas bulan)
+            fee_by_date_cab = {}
             for r in rows_fee[2:]:
-                if not r or not r[0]:
-                    continue
-                if "TOTAL" in str(r[0]).upper():
+                if not r or not r[0] or "TOTAL" in str(r[0]).upper():
                     continue
                 d = parse_date_matrix(r[0])
                 if not d:
@@ -820,66 +819,127 @@ async def get_dashboard(bulan: int, tahun: int):
                             v_pusat_prev = parse_num(r[m["setor_pusat"]])
                             if v_pusat_prev > 0:
                                 saldo_awal_bank -= v_pusat_prev
-                elif d.month == bulan and d.year == tahun:
-                    tgl_fmt = d.strftime("%d/%m/%Y")
-                    for cab, m in dynamic_fee_map.items():
-                        if len(r) > m["fee_kirim"]:
-                            v_ttot = parse_num(r[m["t_tot"]])
-                            if v_ttot == 0:
-                                v_ttot = parse_num(r[m["t_tunai"]]) + parse_num(r[m["t_tujuan"]]) + parse_num(r[m["t_va"]])
 
-                            v_ktot = parse_num(r[m["k_tot"]])
-                            if v_ktot == 0:
-                                v_ktot = parse_num(r[m["k_tunai"]]) + parse_num(r[m["k_tujuan"]]) + parse_num(r[m["k_va"]])
+                for cab, m in dynamic_fee_map.items():
+                    if len(r) > m["fee_kirim"]:
+                        v_ttot = parse_num(r[m["t_tot"]])
+                        if v_ttot == 0:
+                            v_ttot = parse_num(r[m["t_tunai"]]) + parse_num(r[m["t_tujuan"]]) + parse_num(r[m["t_va"]])
 
-                            v_terima = parse_num(r[m["fee_terima"]])
-                            v_kirim  = parse_num(r[m["fee_kirim"]])
-                            v_tot_fee = v_terima + v_kirim
-                            v_kew    = parse_num(r[m["kewajiban"]]) if len(r) > m["kewajiban"] else 0.0
-                            v_est    = parse_num(r[m["estimasi"]]) if len(r) > m["estimasi"] else 0.0
-                            v_pusat  = parse_num(r[m["setor_pusat"]]) if len(r) > m["setor_pusat"] else 0.0
+                        v_ktot = parse_num(r[m["k_tot"]])
+                        if v_ktot == 0:
+                            v_ktot = parse_num(r[m["k_tunai"]]) + parse_num(r[m["k_tujuan"]]) + parse_num(r[m["k_va"]])
 
-                            if any([v_ttot, v_ktot, v_terima, v_kirim, v_kew, v_est, v_pusat]):
-                                rec = rekap_fee_cab[cab]
-                                rec["omset_terkirim"] += v_ttot
-                                rec["omset_kirim_fee"] += v_ktot
-                                rec["fee_terima"] += v_terima
-                                rec["fee_kirim"] += v_kirim
-                                rec["total_fee"] += v_tot_fee
-                                rec["kewajiban"] += v_kew
-                                rec["estimasi"] += v_est
-                                rec["setor_pusat"] += v_pusat
+                        v_terima = parse_num(r[m["fee_terima"]])
+                        v_kirim  = parse_num(r[m["fee_kirim"]])
+                        v_tot_fee = v_terima + v_kirim
+                        v_kew    = parse_num(r[m["kewajiban"]]) if len(r) > m["kewajiban"] else 0.0
+                        if v_kew == 0 and (v_ttot > 0 or v_ktot > 0):
+                            v_kew = (v_ttot + v_ktot) - v_tot_fee
+                        v_est    = parse_num(r[m["estimasi"]]) if len(r) > m["estimasi"] else 0.0
+                        v_pusat  = parse_num(r[m["setor_pusat"]]) if len(r) > m["setor_pusat"] else 0.0
 
-                                if v_pusat > 0:
-                                    setor_pusat_tf += v_pusat
-                                    riwayat_pusat.insert(0, {
-                                        "tanggal": tgl_fmt,
-                                        "cabang": cab,
-                                        "estimasi": v_est,
-                                        "setoran": v_pusat
-                                    })
+                        fee_by_date_cab[(d.date(), cab)] = {
+                            "date": d,
+                            "v_ttot": v_ttot,
+                            "v_ktot": v_ktot,
+                            "v_terima": v_terima,
+                            "v_kirim": v_kirim,
+                            "v_tot_fee": v_tot_fee,
+                            "v_kew": v_kew,
+                            "v_est": v_est,
+                            "v_pusat": v_pusat
+                        }
 
-                                # Hanya tampilkan rincian per tanggal jika estimasi > 0 dan setor pusat masih kosong
-                                if v_est != 0 and v_pusat == 0:
-                                    estimasi_kewajiban[cab] += v_est
-                                    rincian_estimasi_tanggal.append({
-                                        "tanggal": tgl_fmt,
-                                        "cabang": cab,
-                                        "nominal": v_est
-                                    })
+            # 1. Isi otomatis tagihan H+4 dari kewajiban omset 4 hari sebelumnya (termasuk lintas akhir bulan)
+            all_dates_to_check = set(k[0] for k in fee_by_date_cab.keys())
+            for (dt_asal, cab), item_asal in list(fee_by_date_cab.items()):
+                if item_asal["v_kew"] != 0:
+                    dt_tempo = dt_asal + timedelta(days=4)
+                    all_dates_to_check.add(dt_tempo)
+                    if (dt_tempo, cab) not in fee_by_date_cab:
+                        fee_by_date_cab[(dt_tempo, cab)] = {
+                            "date": datetime(dt_tempo.year, dt_tempo.month, dt_tempo.day),
+                            "v_ttot": 0.0, "v_ktot": 0.0, "v_terima": 0.0,
+                            "v_kirim": 0.0, "v_tot_fee": 0.0, "v_kew": 0.0,
+                            "v_est": item_asal["v_kew"], "v_pusat": 0.0
+                        }
+                    elif fee_by_date_cab[(dt_tempo, cab)]["v_est"] == 0:
+                        fee_by_date_cab[(dt_tempo, cab)]["v_est"] = item_asal["v_kew"]
 
-                                riwayat_fee_harian.append({
+            # 2. Proses rekap bulan & tahun yang dipilih
+            for dt_cur in sorted(all_dates_to_check):
+                if dt_cur.month == bulan and dt_cur.year == tahun:
+                    tgl_fmt = dt_cur.strftime("%d/%m/%Y")
+                    for cab in DAFTAR_CABANG:
+                        item = fee_by_date_cab.get((dt_cur, cab))
+                        if not item:
+                            continue
+                        v_ttot = item["v_ttot"]
+                        v_ktot = item["v_ktot"]
+                        v_terima = item["v_terima"]
+                        v_kirim = item["v_kirim"]
+                        v_tot_fee = item["v_tot_fee"]
+                        v_kew = item["v_kew"]
+                        v_est = item["v_est"]
+                        v_pusat = item["v_pusat"]
+
+                        if any([v_ttot, v_ktot, v_terima, v_kirim, v_kew, v_est, v_pusat]):
+                            rec = rekap_fee_cab[cab]
+                            rec["omset_terkirim"] += v_ttot
+                            rec["omset_kirim_fee"] += v_ktot
+                            rec["fee_terima"] += v_terima
+                            rec["fee_kirim"] += v_kirim
+                            rec["total_fee"] += v_tot_fee
+                            rec["kewajiban"] += v_kew
+                            rec["estimasi"] += v_est
+                            rec["setor_pusat"] += v_pusat
+
+                            if v_pusat > 0:
+                                setor_pusat_tf += v_pusat
+                                riwayat_pusat.insert(0, {
                                     "tanggal": tgl_fmt,
                                     "cabang": cab,
-                                    "omset_terkirim": v_ttot,
-                                    "omset_kirim": v_ktot,
-                                    "fee_terima": v_terima,
-                                    "fee_kirim": v_kirim,
-                                    "total_fee": v_tot_fee,
-                                    "kewajiban": v_kew,
                                     "estimasi": v_est,
-                                    "setor_pusat": v_pusat
+                                    "setoran": v_pusat
                                 })
+
+                            if v_est != 0 and v_pusat == 0:
+                                estimasi_kewajiban[cab] += v_est
+                                rincian_estimasi_tanggal.append({
+                                    "tanggal": tgl_fmt,
+                                    "cabang": cab,
+                                    "nominal": v_est
+                                })
+
+                            riwayat_fee_harian.append({
+                                "tanggal": tgl_fmt,
+                                "cabang": cab,
+                                "omset_terkirim": v_ttot,
+                                "omset_kirim": v_ktot,
+                                "fee_terima": v_terima,
+                                "fee_kirim": v_kirim,
+                                "total_fee": v_tot_fee,
+                                "kewajiban": v_kew,
+                                "estimasi": v_est,
+                                "setor_pusat": v_pusat
+                            })
+
+            # 3. Khusus Kas Penampung: tambahkan kewajiban dari omset 4 hari terakhir bulan tersebut
+            # yang jatuh tempo di awal bulan berikutnya & belum tersetor
+            for (dt_asal, cab), item_asal in fee_by_date_cab.items():
+                if dt_asal.month == bulan and dt_asal.year == tahun and item_asal["v_kew"] != 0:
+                    dt_tempo = dt_asal + timedelta(days=4)
+                    if (dt_tempo.month != bulan or dt_tempo.year != tahun):
+                        item_tempo = fee_by_date_cab.get((dt_tempo, cab), {})
+                        if (item_tempo.get("v_pusat", 0.0)) == 0:
+                            tgl_tempo_fmt = dt_tempo.strftime("%d/%m/%Y") + " (Tempo Bln Dpn)"
+                            estimasi_kewajiban[cab] += item_asal["v_kew"]
+                            rincian_estimasi_tanggal.append({
+                                "tanggal": tgl_tempo_fmt,
+                                "cabang": cab,
+                                "nominal": item_asal["v_kew"]
+                            })
 
         tgl_estimasi_terakhir = ""
         for cab in DAFTAR_CABANG:
