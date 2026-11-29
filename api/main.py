@@ -950,10 +950,21 @@ async def get_dashboard(bulan: int, tahun: int):
             f_rec["kekurangan_setor"] = target_setor - f_rec["setor_pusat"]
             f_rec["selisih_setor_pusat"] = f_rec["setor_pusat"] - target_setor
 
+        def _sort_key_tgl_est(tgl_str):
+            clean = str(tgl_str).split(" ")[0]
+            dt = parse_date_matrix(clean)
+            return dt if dt else datetime.min
+
         if rincian_estimasi_tanggal:
-            tgl_estimasi_terakhir = sorted([x["tanggal"] for x in rincian_estimasi_tanggal])[-1]
+            tgl_estimasi_terakhir = sorted(
+                [x["tanggal"] for x in rincian_estimasi_tanggal],
+                key=_sort_key_tgl_est
+            )[-1]
         elif riwayat_fee_harian:
-            tgl_estimasi_terakhir = sorted([x["tanggal"] for x in riwayat_fee_harian])[-1]
+            tgl_estimasi_terakhir = sorted(
+                [x["tanggal"] for x in riwayat_fee_harian],
+                key=_sort_key_tgl_est
+            )[-1]
 
         saldo_cash_akhir = saldo_awal_cash + cash_masuk - setor_bank - keluar_cash
         saldo_bank_akhir = saldo_awal_bank + tf_masuk + setor_bank - keluar_bank - setor_pusat_tf
