@@ -1160,6 +1160,13 @@
       }
     }
 
+    function parseTglSort(tglStr) {
+      const cleanDate = String(tglStr || '').split(' ')[0];
+      const parts = cleanDate.split('/');
+      if (parts.length !== 3) return cleanDate;
+      return `${parts[2]}-${parts[1]}-${parts[0]}`;
+    }
+
     function renderDashboardView(data) {
       const bulan = document.getElementById('selectBulan').value;
       const tahun = document.getElementById('selectTahun').value;
@@ -1285,11 +1292,9 @@
           rekapPerTgl[r.tanggal].jmlCabang += 1;
         });
 
-        const listTotalPerTgl = Object.values(rekapPerTgl).sort((a, b) => {
-          const [d1, m1, y1] = a.tanggal.split('/');
-          const [d2, m2, y2] = b.tanggal.split('/');
-          return `${y1}-${m1}-${d1}`.localeCompare(`${y2}-${m2}-${d2}`);
-        });
+        const listTotalPerTgl = Object.values(rekapPerTgl).sort((a, b) =>
+          parseTglSort(a.tanggal).localeCompare(parseTglSort(b.tanggal))
+        );
 
         document.getElementById('tblEstimasiTotalTanggalBody').innerHTML = listTotalPerTgl.map(t => `
           <tr>
