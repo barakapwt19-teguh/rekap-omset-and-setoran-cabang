@@ -1271,7 +1271,7 @@
       const filteredRincianTgl = (selectedCabang === 'ALL'
         ? listRincianTgl
         : listRincianTgl.filter(r => String(r.cabang || '').toUpperCase().includes(selectedCabang))
-      ).sort((a, b) => String(a.tanggal).localeCompare(String(b.tanggal)));
+      ).sort((a, b) => parseTglSort(a.tanggal).localeCompare(parseTglSort(b.tanggal)));
 
       if (filteredRincianTgl.length > 0) {
         document.getElementById('tblEstimasiTanggalBody').innerHTML = filteredRincianTgl.map(r => `
