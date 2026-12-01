@@ -376,22 +376,33 @@ async def get_dashboard(bulan: int, tahun: int):
 
         rows_kg = sheets_data.get("PENGELUARAN_GUDANG", [])
         if rows_kg:
-            header_cek = [str(c).strip().upper() for c in rows_kg[0][:5]]
-            is_single_table = (
-                len(header_cek) >= 4
-                and header_cek[0] == "CABANG"
-                and header_cek[1] == "TANGGAL"
-            )
+            # Cek apakah header berada di baris 1 (index 0) atau baris 2 (index 1)
+            header_idx = -1
+            for idx_h in range(min(3, len(rows_kg))):
+                h_cek = [str(c).strip().upper() for c in rows_kg[idx_h][:5]]
+                if len(h_cek) >= 4 and "CABANG" in h_cek[0] and "TANGGAL" in h_cek[1]:
+                    header_idx = idx_h
+                    break
 
-            if is_single_table:
-                # Format Baru (Des 2026+): Kolom A=CABANG, B=TANGGAL, C=RINCIAN, D=NOMINAL, E=KETERANGAN
-                for r in rows_kg[1:]:
+            if header_idx != -1:
+                # Format Baru (1 Tabel Gabungan: CABANG | TANGGAL | RINCIAN | NOMINAL | KETERANGAN)
+                for r in rows_kg[header_idx + 1:]:
                     if len(r) < 4:
                         continue
                     cab_raw = str(r[0]).replace(" .", "").strip().upper()
+                    if cab_raw == "BANYUMAS":
+                        cab_raw = "BANYUMAS SELATAN"
                     if not cab_raw or cab_raw not in DAFTAR_CABANG:
                         continue
-                    d = parse_date_matrix(r[1])
+
+                    tgl_str_raw = str(r[1]).strip()
+                    d = parse_date_matrix(tgl_str_raw)
+                    if not d:
+                        try:
+                            d = datetime.strptime(tgl_str_raw[:10], "%Y-%m-%d")
+                        except Exception:
+                            d = None
+
                     nom = parse_num(r[3])
                     if d and d.month == bulan and d.year == tahun and nom != 0:
                         rekap_gudang_cab[cab_raw]["keluar_lain"] += nom
@@ -403,7 +414,7 @@ async def get_dashboard(bulan: int, tahun: int):
                             "keterangan": str(r[4]).strip() if len(r) > 4 and str(r[4]).strip() else "-"
                         })
             elif len(rows_kg) >= 3:
-                # Format Lama (Nov 2026 ke bawah): Multi-blok per cabang
+                # Format Lama (Multi-blok per cabang)
                 for r in rows_kg[2:]:
                     for cab, m in PENGELUARAN_GUDANG_MAP.items():
                         if len(r) > m["nom"]:
