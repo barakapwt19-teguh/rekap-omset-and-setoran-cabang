@@ -375,21 +375,49 @@ async def get_dashboard(bulan: int, tahun: int):
         riwayat_keluar_gudang = []
 
         rows_kg = sheets_data.get("PENGELUARAN_GUDANG", [])
-        if len(rows_kg) >= 3:
-            for r in rows_kg[2:]:
-                for cab, m in PENGELUARAN_GUDANG_MAP.items():
-                    if len(r) > m["nom"]:
-                        d = parse_date_matrix(r[m["tgl"]])
-                        nom = parse_num(r[m["nom"]])
-                        if d and d.month == bulan and d.year == tahun and nom > 0:
-                            rekap_gudang_cab[cab]["keluar_lain"] += nom
-                            riwayat_keluar_gudang.insert(0, {
-                                "tanggal": d.strftime("%d/%m/%Y"),
-                                "cabang": cab,
-                                "nominal": nom,
-                                "kategori": r[m["rincian"]] if len(r) > m["rincian"] and r[m["rincian"]] else "Operasional",
-                                "keterangan": r[m["ket"]] if len(r) > m["ket"] and r[m["ket"]] else "-"
-                            })
+        if rows_kg:
+            header_cek = [str(c).strip().upper() for c in rows_kg[0][:5]]
+            is_single_table = (
+                len(header_cek) >= 4
+                and header_cek[0] == "CABANG"
+                and header_cek[1] == "TANGGAL"
+            )
+
+            if is_single_table:
+                # Format Baru (Des 2026+): Kolom A=CABANG, B=TANGGAL, C=RINCIAN, D=NOMINAL, E=KETERANGAN
+                for r in rows_kg[1:]:
+                    if len(r) < 4:
+                        continue
+                    cab_raw = str(r[0]).replace(" .", "").strip().upper()
+                    if not cab_raw or cab_raw not in DAFTAR_CABANG:
+                        continue
+                    d = parse_date_matrix(r[1])
+                    nom = parse_num(r[3])
+                    if d and d.month == bulan and d.year == tahun and nom != 0:
+                        rekap_gudang_cab[cab_raw]["keluar_lain"] += nom
+                        riwayat_keluar_gudang.insert(0, {
+                            "tanggal": d.strftime("%d/%m/%Y"),
+                            "cabang": cab_raw,
+                            "nominal": nom,
+                            "kategori": str(r[2]).strip() if len(r) > 2 and str(r[2]).strip() else "Operasional",
+                            "keterangan": str(r[4]).strip() if len(r) > 4 and str(r[4]).strip() else "-"
+                        })
+            elif len(rows_kg) >= 3:
+                # Format Lama (Nov 2026 ke bawah): Multi-blok per cabang
+                for r in rows_kg[2:]:
+                    for cab, m in PENGELUARAN_GUDANG_MAP.items():
+                        if len(r) > m["nom"]:
+                            d = parse_date_matrix(r[m["tgl"]])
+                            nom = parse_num(r[m["nom"]])
+                            if d and d.month == bulan and d.year == tahun and nom > 0:
+                                rekap_gudang_cab[cab]["keluar_lain"] += nom
+                                riwayat_keluar_gudang.insert(0, {
+                                    "tanggal": d.strftime("%d/%m/%Y"),
+                                    "cabang": cab,
+                                    "nominal": nom,
+                                    "kategori": r[m["rincian"]] if len(r) > m["rincian"] and r[m["rincian"]] else "Operasional",
+                                    "keterangan": r[m["ket"]] if len(r) > m["ket"] and r[m["ket"]] else "-"
+                                })
 
         rows_gdg = sheets_data.get("KAS_Gudang", [])
         if len(rows_gdg) >= 3:
@@ -1088,22 +1116,43 @@ async def tambah_pengeluaran_gudang(request: Request, x_passcode: Optional[str] 
         body = await request.json()
         ss = get_spreadsheet()
         ws = ss.worksheet("PENGELUARAN_GUDANG")
-        cabang = str(body.get("cabang", "")).upper()
+        cabang = str(body.get("cabang", "")).strip().upper()
         if cabang not in PENGELUARAN_GUDANG_MAP:
             return JSONResponse({"success": False, "message": "Cabang tidak valid"}, status_code=400)
 
-        col_idx = PENGELUARAN_GUDANG_MAP[cabang]["tgl"] + 1
-        col_values = ws.col_values(col_idx)
-        next_row = max(3, len(col_values) + 1)
+        tgl_input = str(body.get("tanggal", "")).strip()
+        rincian = str(body.get("kategori", "Operasional Gudang")).strip()
+        nominal = float(body.get("nominal", 0) or 0)
+        ket = str(body.get("keterangan", "")).strip()
 
-        tgl_str = datetime.strptime(body.get("tanggal"), "%Y-%m-%d").strftime("%d/%m/%Y")
-        rincian = str(body.get("kategori", "Operasional Gudang"))
-        nominal = float(body.get("nominal", 0))
-        ket = str(body.get("keterangan", ""))
+        # Cek otomatis apakah sheet PENGELUARAN_GUDANG sudah memakai format 1 tabel gabungan (5 kolom)
+        header_row = ws.row_values(1)
+        is_single_table = (
+            len(header_row) >= 2
+            and str(header_row[0]).strip().upper() == "CABANG"
+            and str(header_row[1]).strip().upper() == "TANGGAL"
+        )
 
-        start_col_letter = gspread.utils.rowcol_to_a1(next_row, col_idx)
-        end_col_letter = gspread.utils.rowcol_to_a1(next_row, col_idx + 3)
-        ws.update(f"{start_col_letter}:{end_col_letter}", [[tgl_str, rincian, nominal, ket]], value_input_option="USER_ENTERED")
+        if is_single_table:
+            # Format Baru (Des 2026+): CABANG | TANGGAL (YYYY-MM-DD) | RINCIAN | NOMINAL | KETERANGAN
+            ws.append_row(
+                [cabang, tgl_input, rincian, nominal, ket],
+                value_input_option="USER_ENTERED"
+            )
+        else:
+            # Format Lama (Multi-blok per cabang)
+            col_idx = PENGELUARAN_GUDANG_MAP[cabang]["tgl"] + 1
+            col_values = ws.col_values(col_idx)
+            next_row = max(3, len(col_values) + 1)
+            tgl_str = datetime.strptime(tgl_input, "%Y-%m-%d").strftime("%d/%m/%Y")
+
+            start_col_letter = gspread.utils.rowcol_to_a1(next_row, col_idx)
+            end_col_letter = gspread.utils.rowcol_to_a1(next_row, col_idx + 3)
+            ws.update(
+                f"{start_col_letter}:{end_col_letter}",
+                [[tgl_str, rincian, nominal, ket]],
+                value_input_option="USER_ENTERED"
+            )
 
         return JSONResponse({"success": True, "message": f"Pengeluaran gudang {cabang} berhasil dicatat!"})
     except Exception as e:
