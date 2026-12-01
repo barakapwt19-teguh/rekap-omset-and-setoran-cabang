@@ -375,18 +375,19 @@ async def get_dashboard(bulan: int, tahun: int):
         riwayat_keluar_gudang = []
 
         rows_kg = sheets_data.get("PENGELUARAN_GUDANG", [])
-        if rows_kg:
-            # Cek apakah header berada di baris 1 (index 0) atau baris 2 (index 1)
-            header_idx = -1
-            for idx_h in range(min(3, len(rows_kg))):
-                h_cek = [str(c).strip().upper() for c in rows_kg[idx_h][:5]]
-                if len(h_cek) >= 4 and "CABANG" in h_cek[0] and "TANGGAL" in h_cek[1]:
-                    header_idx = idx_h
-                    break
+        if len(rows_kg) >= 2:
+            mode_single_table = False
+            for idx_r, r in enumerate(rows_kg):
+                if not r:
+                    continue
+                h_cek = [str(c).strip().upper() for c in r[:5]]
+                # Deteksi jika baris ini adalah header tabel gabungan baru (misalnya di baris 1 atau baris 193)
+                if len(h_cek) >= 4 and h_cek[0] == "CABANG" and h_cek[1] == "TANGGAL":
+                    mode_single_table = True
+                    continue
 
-            if header_idx != -1:
-                # Format Baru (1 Tabel Gabungan: CABANG | TANGGAL | RINCIAN | NOMINAL | KETERANGAN)
-                for r in rows_kg[header_idx + 1:]:
+                if mode_single_table:
+                    # Format Baru (1 Tabel Gabungan: Kolom A=CABANG, B=TANGGAL, C=RINCIAN, D=NOMINAL, E=KETERANGAN)
                     if len(r) < 4:
                         continue
                     cab_raw = str(r[0]).replace(" .", "").strip().upper()
@@ -413,9 +414,8 @@ async def get_dashboard(bulan: int, tahun: int):
                             "kategori": str(r[2]).strip() if len(r) > 2 and str(r[2]).strip() else "Operasional",
                             "keterangan": str(r[4]).strip() if len(r) > 4 and str(r[4]).strip() else "-"
                         })
-            elif len(rows_kg) >= 3:
-                # Format Lama (Multi-blok per cabang)
-                for r in rows_kg[2:]:
+                elif idx_r >= 2:
+                    # Format Lama (Baris 3 s/d sebelum tabel baru): Multi-blok per cabang
                     for cab, m in PENGELUARAN_GUDANG_MAP.items():
                         if len(r) > m["nom"]:
                             d = parse_date_matrix(r[m["tgl"]])
@@ -1132,31 +1132,36 @@ async def tambah_pengeluaran_gudang(request: Request, x_passcode: Optional[str] 
             return JSONResponse({"success": False, "message": "Cabang tidak valid"}, status_code=400)
 
         tgl_input = str(body.get("tanggal", "")).strip()
+        tgl_str = datetime.strptime(tgl_input, "%Y-%m-%d").strftime("%d/%m/%Y")
         rincian = str(body.get("kategori", "Operasional Gudang")).strip()
         nominal = float(body.get("nominal", 0) or 0)
         ket = str(body.get("keterangan", "")).strip()
 
-        # Cek otomatis apakah sheet PENGELUARAN_GUDANG sudah memakai format 1 tabel gabungan (5 kolom)
-        header_row = ws.row_values(1)
-        is_single_table = (
-            len(header_row) >= 2
-            and str(header_row[0]).strip().upper() == "CABANG"
-            and str(header_row[1]).strip().upper() == "TANGGAL"
-        )
+        # Cari apakah ada header tabel gabungan (CABANG | TANGGAL) di kolom A & B
+        all_vals = ws.get_all_values()
+        single_table_header_row = -1
+        for idx_r, r in enumerate(all_vals):
+            if len(r) >= 2 and str(r[0]).strip().upper() == "CABANG" and str(r[1]).strip().upper() == "TANGGAL":
+                single_table_header_row = idx_r + 1  # 1-based row index
 
-        if is_single_table:
-            # Format Baru (Des 2026+): CABANG | TANGGAL (YYYY-MM-DD) | RINCIAN | NOMINAL | KETERANGAN
-            ws.append_row(
-                [cabang, tgl_input, rincian, nominal, ket],
+        if single_table_header_row != -1:
+            # Cari baris kosong terakhir setelah header tabel gabungan baru
+            last_filled = single_table_header_row
+            for idx_r in range(single_table_header_row, len(all_vals)):
+                r = all_vals[idx_r]
+                if any(str(c).strip() for c in r[:5]):
+                    last_filled = idx_r + 1
+            next_row = last_filled + 1
+            ws.update(
+                f"A{next_row}:E{next_row}",
+                [[cabang, tgl_str, rincian, nominal, ket]],
                 value_input_option="USER_ENTERED"
             )
         else:
-            # Format Lama (Multi-blok per cabang)
+            # Fallback jika tidak ada header tabel gabungan
             col_idx = PENGELUARAN_GUDANG_MAP[cabang]["tgl"] + 1
             col_values = ws.col_values(col_idx)
             next_row = max(3, len(col_values) + 1)
-            tgl_str = datetime.strptime(tgl_input, "%Y-%m-%d").strftime("%d/%m/%Y")
-
             start_col_letter = gspread.utils.rowcol_to_a1(next_row, col_idx)
             end_col_letter = gspread.utils.rowcol_to_a1(next_row, col_idx + 3)
             ws.update(
